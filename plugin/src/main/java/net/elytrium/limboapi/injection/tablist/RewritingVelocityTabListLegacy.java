@@ -44,6 +44,11 @@ public class RewritingVelocityTabListLegacy extends VelocityTabListLegacy implem
   }
 
   @Override
+  public ConnectedPlayer getPlayer() {
+    return this.player;
+  }
+
+  @Override
   public void addEntry(TabListEntry entry) {
     super.addEntry(this.rewriteEntry(entry));
   }

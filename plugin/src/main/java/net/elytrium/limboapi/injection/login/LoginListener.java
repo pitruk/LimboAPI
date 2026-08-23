@@ -48,7 +48,6 @@ import com.velocitypowered.api.util.UuidUtils;
 import com.velocitypowered.natives.compression.VelocityCompressor;
 import com.velocitypowered.natives.util.Natives;
 import com.velocitypowered.proxy.VelocityServer;
-import com.velocitypowered.proxy.config.PlayerInfoForwarding;
 import com.velocitypowered.proxy.config.VelocityConfiguration;
 import com.velocitypowered.proxy.connection.MinecraftConnection;
 import com.velocitypowered.proxy.connection.client.AuthSessionHandler;
@@ -92,6 +91,7 @@ import net.kyori.adventure.text.format.NamedTextColor;
 
 public class LoginListener {
 
+  private static final VelocityLoginCompatibility VELOCITY_COMPATIBILITY = VelocityLoginCompatibility.INSTANCE;
   private static final ClosedMinecraftConnection CLOSED_MINECRAFT_CONNECTION;
 
   private static final MethodHandle DELEGATE_FIELD;
@@ -190,7 +190,7 @@ public class LoginListener {
           if (connection.getProtocolVersion().compareTo(ProtocolVersion.MINECRAFT_1_20_2) >= 0) {
             loginHandler.setPlayer(player);
           }
-          if (this.server.canRegisterConnection(player)) {
+          if (VELOCITY_COMPATIBILITY.canRegisterConnection(this.server, player)) {
             if (!connection.isClosed()) {
               // Complete the Login process.
               int threshold = this.server.getConfiguration().getCompressionThreshold();
@@ -224,7 +224,7 @@ public class LoginListener {
 
               VelocityConfiguration configuration = this.server.getConfiguration();
               UUID playerUniqueID = player.getUniqueId();
-              if (configuration.getPlayerInfoForwardingMode() == PlayerInfoForwarding.NONE) {
+              if (VELOCITY_COMPATIBILITY.isPlayerInfoForwardingDisabled(configuration)) {
                 playerUniqueID = UuidUtils.generateOfflinePlayerUuid(player.getUsername());
               }
 

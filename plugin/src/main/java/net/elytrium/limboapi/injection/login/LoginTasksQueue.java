@@ -82,6 +82,7 @@ import org.slf4j.Logger;
 
 public class LoginTasksQueue {
 
+  private static final VelocityLoginCompatibility VELOCITY_COMPATIBILITY = VelocityLoginCompatibility.INSTANCE;
   private static final MethodHandle PROFILE_FIELD;
   private static final PermissionProvider DEFAULT_PERMISSIONS;
   private static final MethodHandle SET_PERMISSION_FUNCTION_METHOD;
@@ -161,39 +162,66 @@ public class LoginTasksQueue {
 
             PROFILE_FIELD.invokeExact(this.player, gameProfile.getGameProfile());
 
-            // From Velocity.
-            eventManager
-                .fire(new PermissionsSetupEvent(this.player, DEFAULT_PERMISSIONS))
-                .thenAcceptAsync(event -> {
-                  if (!connection.isClosed()) {
-                    // Wait for permissions to load, then set the players' permission function.
-                    PermissionFunction function = event.createFunction(this.player);
-                    if (function == null) {
-                      logger.error(
-                          "A plugin permission provider {} provided an invalid permission function"
-                              + " for player {}. This is a bug in the plugin, not in Velocity. Falling"
-                              + " back to the default permission function.",
-                          event.getProvider().getClass().getName(),
-                          this.player.getUsername()
-                      );
-                    } else {
-                      try {
-                        SET_PERMISSION_FUNCTION_METHOD.invokeExact(this.player, function);
-                      } catch (Throwable ex) {
-                        logger.error("Exception while completing injection to {}", this.player, ex);
-                      }
-                    }
-                    try {
-                      this.initialize(connection);
-                    } catch (Throwable e) {
-                      throw new ReflectionException(e);
-                    }
-                  }
-                }, connection.eventLoop());
+            this.registerBeforeLoginEvent().thenAcceptAsync(registered -> {
+              if (registered) {
+                this.setupPermissionsAndInitialize(eventManager, connection, logger);
+              } else {
+                this.player.disconnect0(
+                    Component.translatable("velocity.error.already-connected-proxy"),
+                    VELOCITY_COMPATIBILITY.registersBeforeLoginEvent());
+              }
+            }, connection.eventLoop()).exceptionally(t -> {
+              logger.error("Exception while registering connection for {}", this.player, t);
+              return null;
+            });
           } catch (Throwable e) {
             logger.error("Exception while completing injection to {}", this.player, e);
           }
         }, connection.eventLoop());
+  }
+
+  private CompletableFuture<Boolean> registerBeforeLoginEvent() {
+    if (!VELOCITY_COMPATIBILITY.registersBeforeLoginEvent()) {
+      return CompletableFuture.completedFuture(true);
+    }
+
+    return VELOCITY_COMPATIBILITY.registerConnection(this.server, this.player);
+  }
+
+  private void setupPermissionsAndInitialize(EventManager eventManager, MinecraftConnection connection, Logger logger) {
+    // From Velocity. Forks with asynchronous registration have already acquired their identity lock.
+    eventManager.fire(new PermissionsSetupEvent(this.player, DEFAULT_PERMISSIONS)).thenAcceptAsync(event -> {
+      if (connection.isClosed()) {
+        return;
+      }
+
+      // Wait for permissions to load, then set the players' permission function.
+      PermissionFunction function = event.createFunction(this.player);
+      if (function == null) {
+        logger.error(
+            "A plugin permission provider {} provided an invalid permission function"
+                + " for player {}. This is a bug in the plugin, not in Velocity. Falling"
+                + " back to the default permission function.",
+            event.getProvider().getClass().getName(),
+            this.player.getUsername()
+        );
+      } else {
+        try {
+          SET_PERMISSION_FUNCTION_METHOD.invokeExact(this.player, function);
+        } catch (Throwable ex) {
+          logger.error("Exception while completing injection to {}", this.player, ex);
+        }
+      }
+
+      try {
+        this.initialize(connection);
+      } catch (Throwable e) {
+        throw new ReflectionException(e);
+      }
+    }, connection.eventLoop()).exceptionally(t -> {
+      logger.error("Exception while setting up permissions for {}", this.player, t);
+      return null;
+    });
   }
 
   // From Velocity.
@@ -213,30 +241,51 @@ public class LoginTasksQueue {
 
     Logger logger = LimboAPI.getLogger();
     String serverIdHash = (String) SERVER_ID_HASH_GETTER.invokeExact((AuthSessionHandler) this.handler);
+    boolean playerRegistryOwnsDisconnect = VELOCITY_COMPATIBILITY.markLoginEventFired(this.player);
     this.server.getEventManager().fire(new LoginEvent(this.player, serverIdHash)).thenAcceptAsync(event -> {
       if (connection.isClosed()) {
         // The player was disconnected.
-        this.server.getEventManager().fireAndForget(new DisconnectEvent(this.player, DisconnectEvent.LoginStatus.CANCELLED_BY_USER_BEFORE_COMPLETE));
+        if (!playerRegistryOwnsDisconnect) {
+          this.server.getEventManager().fireAndForget(
+              new DisconnectEvent(this.player, DisconnectEvent.LoginStatus.CANCELLED_BY_USER_BEFORE_COMPLETE));
+        }
       } else {
         Optional<Component> reason = event.getResult().getReasonComponent();
         if (reason.isPresent()) {
-          this.player.disconnect0(reason.get(), false);
+          this.player.disconnect0(reason.get(), playerRegistryOwnsDisconnect);
         } else {
-          if (this.server.registerConnection(this.player)) {
-            if (connection.getActiveSessionHandler() instanceof LoginConfirmHandler confirm) {
-              confirm.waitForConfirmation(() -> this.connectToServer(logger, this.player, connection));
+          this.registerAfterLoginEvent().thenAcceptAsync(registered -> {
+            if (registered) {
+              if (!VELOCITY_COMPATIBILITY.completeProxyLogin(this.server, this.player)) {
+                return;
+              }
+
+              if (connection.getActiveSessionHandler() instanceof LoginConfirmHandler confirm) {
+                confirm.waitForConfirmation(() -> this.connectToServer(logger, this.player, connection));
+              } else {
+                this.connectToServer(logger, this.player, connection);
+              }
             } else {
-              this.connectToServer(logger, this.player, connection);
+              this.player.disconnect0(Component.translatable("velocity.error.already-connected-proxy"), false);
             }
-          } else {
-            this.player.disconnect0(Component.translatable("velocity.error.already-connected-proxy"), false);
-          }
+          }, connection.eventLoop()).exceptionally(t -> {
+            logger.error("Exception while completing proxy login for {}", this.player, t);
+            return null;
+          });
         }
       }
     }, connection.eventLoop()).exceptionally(t -> {
       logger.error("Exception while completing login initialisation phase for {}", this.player, t);
       return null;
     });
+  }
+
+  private CompletableFuture<Boolean> registerAfterLoginEvent() {
+    if (VELOCITY_COMPATIBILITY.registersBeforeLoginEvent()) {
+      return CompletableFuture.completedFuture(true);
+    }
+
+    return VELOCITY_COMPATIBILITY.registerConnection(this.server, this.player);
   }
 
   @SuppressFBWarnings("NP_NULL_ON_SOME_PATH_FROM_RETURN_VALUE")
@@ -279,7 +328,9 @@ public class LoginTasksQueue {
       this.plugin.setActiveSessionHandler(connection, StateRegistry.CONFIG, configHandler);
     }
 
-    this.server.getEventManager().fire(new PostLoginEvent(this.player)).thenAccept(postLoginEvent -> {
+    this.server.getEventManager().fire(new PostLoginEvent(this.player)).whenComplete((postLoginEvent, throwable) -> {
+      VELOCITY_COMPATIBILITY.finalizeLogin(this.server, this.player);
+    }).thenAccept(postLoginEvent -> {
       try {
         MC_CONNECTION_SETTER.accept(this.handler, connection);
         CONNECT_TO_INITIAL_SERVER_METHOD.invoke((AuthSessionHandler) this.handler, this.player);

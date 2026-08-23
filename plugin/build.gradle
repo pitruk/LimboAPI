@@ -214,10 +214,14 @@ sourceSets {
 }
 
 tasks.register("downloadManifest") {
-  this.println("> Downloading version manifest...")
-  versionManifestFile.getParentFile().mkdirs()
-  if (checkIsCacheValid(versionManifestFile)) {
-    FileUtils.copyURLToFile(new URL(manifestUrl), versionManifestFile)
+  outputs.file(versionManifestFile)
+
+  doLast {
+    this.println("> Downloading version manifest...")
+    versionManifestFile.getParentFile().mkdirs()
+    if (checkIsCacheValid(versionManifestFile)) {
+      FileUtils.copyURLToFile(new URL(manifestUrl), versionManifestFile)
+    }
   }
 }
 
@@ -720,36 +724,39 @@ void generateTags(File targetDir, Map<MinecraftVersion, File> tagDirs) {
 
 tasks.register("generateMappings") {
   dependsOn(downloadManifest)
-
   File targetDir = new File(generatedDir, "mapping")
-  targetDir.mkdirs()
+  outputs.dir(targetDir)
 
-  this.println("> Generating Minecraft data...")
+  doLast {
+    targetDir.mkdirs()
 
-  Map<MinecraftVersion, File> generated = Arrays.stream(MinecraftVersion.values())
-          .dropWhile({ it < MinecraftVersion.MINECRAFT_1_13 })
-          .collect(Collectors.toMap(Function.identity(), this::generateData))
+    this.println("> Generating Minecraft data...")
 
-  Map<MinecraftVersion, Object> blockReports = generated.collectEntries({ version, directory ->
-    [version, new JsonSlurper().parse(new File(directory, "reports/blocks.json"))]
-  })
+    Map<MinecraftVersion, File> generated = Arrays.stream(MinecraftVersion.values())
+            .dropWhile({ it < MinecraftVersion.MINECRAFT_1_13 })
+            .collect(Collectors.toMap(Function.identity(), this::generateData))
 
-  this.generateBlockMappings(targetDir, blockReports)
+    Map<MinecraftVersion, Object> blockReports = generated.collectEntries({ version, directory ->
+      [version, new JsonSlurper().parse(new File(directory, "reports/blocks.json"))]
+    })
 
-  Map<MinecraftVersion, Object> registriesReports = generated
-          .findAll({ it.getKey() >= MinecraftVersion.MINECRAFT_1_14 })
-          .collectEntries({ version, directory ->
-            [version, new JsonSlurper().parse(new File(directory, "reports/registries.json"))]
-          })
+    this.generateBlockMappings(targetDir, blockReports)
 
-  this.generateRegistryMappings(targetDir, registriesReports)
+    Map<MinecraftVersion, Object> registriesReports = generated
+            .findAll({ it.getKey() >= MinecraftVersion.MINECRAFT_1_14 })
+            .collectEntries({ version, directory ->
+              [version, new JsonSlurper().parse(new File(directory, "reports/registries.json"))]
+            })
 
-  Map<MinecraftVersion, File> tags = generated
-          .collectEntries({ version, directory ->
-            [version, new File(directory, "data/minecraft/tags")]
-          })
+    this.generateRegistryMappings(targetDir, registriesReports)
 
-  this.generateTags(targetDir, tags)
+    Map<MinecraftVersion, File> tags = generated
+            .collectEntries({ version, directory ->
+              [version, new File(directory, "data/minecraft/tags")]
+            })
+
+    this.generateTags(targetDir, tags)
+  }
 }
 
 processResources.dependsOn(generateMappings)
