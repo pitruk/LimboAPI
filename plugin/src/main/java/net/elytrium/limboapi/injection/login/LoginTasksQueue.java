@@ -192,6 +192,7 @@ public class LoginTasksQueue {
     // From Velocity. Forks with asynchronous registration have already acquired their identity lock.
     eventManager.fire(new PermissionsSetupEvent(this.player, DEFAULT_PERMISSIONS)).thenAcceptAsync(event -> {
       if (connection.isClosed()) {
+        VELOCITY_COMPATIBILITY.abortProxyLogin(this.server, this.player);
         return;
       }
 
@@ -254,11 +255,19 @@ public class LoginTasksQueue {
         if (reason.isPresent()) {
           this.player.disconnect0(reason.get(), playerRegistryOwnsDisconnect);
         } else {
-          this.registerAfterLoginEvent().thenAcceptAsync(registered -> {
+          this.registerAfterLoginEvent().thenCompose(registered -> {
             if (registered) {
-              if (!VELOCITY_COMPATIBILITY.completeProxyLogin(this.server, this.player)) {
+              return VELOCITY_COMPATIBILITY.completeProxyLogin(this.server, this.player);
+            }
+            return CompletableFuture.completedFuture(false);
+          }).thenAcceptAsync(connected -> {
+            if (connected) {
+              if (connection.isClosed()) {
+                VELOCITY_COMPATIBILITY.abortProxyLogin(this.server, this.player);
                 return;
               }
+
+              VELOCITY_COMPATIBILITY.markFullyConnected(this.player);
 
               if (connection.getActiveSessionHandler() instanceof LoginConfirmHandler confirm) {
                 confirm.waitForConfirmation(() -> this.connectToServer(logger, this.player, connection));

@@ -51,6 +51,8 @@ final class VelocityLoginCompatibility {
   private final Method finalizeLogin;
   private final Method getClusterPlayerService;
   private final Method onClusterPlayerConnect;
+  private final Method onClusterPlayerConnectAsync;
+  private final Method onClusterPlayerLoginAborted;
   private final MethodHandle fullyConnected;
 
   private VelocityLoginCompatibility() {
@@ -88,7 +90,12 @@ final class VelocityLoginCompatibility {
       this.getClusterPlayerService = findPublicMethod(VelocityServer.class, "getClusterPlayerService");
       this.onClusterPlayerConnect = this.getClusterPlayerService == null ? null : findPublicMethod(
           this.getClusterPlayerService.getReturnType(), "onPlayerConnect", ConnectedPlayer.class);
-      if (this.getClusterPlayerService != null && this.onClusterPlayerConnect == null) {
+      this.onClusterPlayerConnectAsync = this.getClusterPlayerService == null ? null : findPublicMethod(
+          this.getClusterPlayerService.getReturnType(), "onPlayerConnectAsync", ConnectedPlayer.class);
+      this.onClusterPlayerLoginAborted = this.getClusterPlayerService == null ? null : findPublicMethod(
+          this.getClusterPlayerService.getReturnType(), "onPlayerLoginAborted", ConnectedPlayer.class);
+      if (this.getClusterPlayerService != null && this.onClusterPlayerConnect == null
+          && this.onClusterPlayerConnectAsync == null) {
         throw new IllegalStateException("Velocity exposes a cluster player service without an onPlayerConnect hook");
       }
 
@@ -135,18 +142,38 @@ final class VelocityLoginCompatibility {
     return true;
   }
 
-  boolean completeProxyLogin(VelocityServer server, ConnectedPlayer player) {
-    if (this.getClusterPlayerService != null) {
-      Object clusterPlayerService = invoke(this.getClusterPlayerService, server);
-      if (!requireBoolean(invoke(this.onClusterPlayerConnect, clusterPlayerService, player), "onPlayerConnect")) {
-        return false;
-      }
+  CompletableFuture<Boolean> completeProxyLogin(VelocityServer server, ConnectedPlayer player) {
+    if (this.getClusterPlayerService == null) {
+      return CompletableFuture.completedFuture(true);
     }
 
+    Object clusterPlayerService = invoke(this.getClusterPlayerService, server);
+    if (this.onClusterPlayerConnectAsync != null) {
+      Object result = invoke(this.onClusterPlayerConnectAsync, clusterPlayerService, player);
+      if (result instanceof CompletionStage<?> stage) {
+        return stage.thenApply(value -> requireBoolean(value, "onPlayerConnectAsync")).toCompletableFuture();
+      }
+      throw new IllegalStateException("onPlayerConnectAsync returned "
+          + (result == null ? "null" : result.getClass().getName()) + " instead of CompletionStage");
+    }
+
+    return CompletableFuture.completedFuture(
+        requireBoolean(invoke(this.onClusterPlayerConnect, clusterPlayerService, player), "onPlayerConnect"));
+  }
+
+  void markFullyConnected(ConnectedPlayer player) {
     if (this.fullyConnected != null) {
       invoke(this.fullyConnected, player);
     }
-    return true;
+  }
+
+  void abortProxyLogin(VelocityServer server, ConnectedPlayer player) {
+    if (this.getClusterPlayerService == null || this.onClusterPlayerLoginAborted == null) {
+      return;
+    }
+
+    Object clusterPlayerService = invoke(this.getClusterPlayerService, server);
+    invoke(this.onClusterPlayerLoginAborted, clusterPlayerService, player);
   }
 
   void finalizeLogin(VelocityServer server, ConnectedPlayer player) {
