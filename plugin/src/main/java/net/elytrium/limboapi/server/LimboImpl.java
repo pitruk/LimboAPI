@@ -66,6 +66,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -129,6 +130,8 @@ public class LimboImpl implements Limbo {
   );
 
   private static final MethodHandle PARTIAL_HASHED_SEED_FIELD;
+  private static final MethodHandle SET_JOIN_GAMEMODE;
+  private static final MethodHandle SET_JOIN_PREVIOUS_GAMEMODE;
   private static final MethodHandle CURRENT_DIMENSION_DATA_FIELD;
   private static final MethodHandle ROOT_NODE_FIELD;
   private static final MethodHandle GRACEFUL_DISCONNECT_FIELD;
@@ -960,19 +963,30 @@ public class LimboImpl implements Limbo {
     }
   }
 
+  private static MethodHandle findJoinGameModeSetter(String name) throws ReflectiveOperationException {
+    MethodHandles.Lookup lookup = MethodHandles.publicLookup();
+    MethodType shortSetter = MethodType.methodType(void.class, short.class);
+    try {
+      return lookup.findVirtual(JoinGamePacket.class, name, shortSetter);
+    } catch (NoSuchMethodException ignored) {
+      return lookup.findVirtual(JoinGamePacket.class, name, MethodType.methodType(void.class, int.class))
+          .asType(shortSetter.insertParameterTypes(0, JoinGamePacket.class));
+    }
+  }
+
   private JoinGamePacket createJoinGamePacket(ProtocolVersion version) {
     Dimension dimension = this.world.getDimension();
     JoinGamePacket joinGame = new JoinGamePacket();
     joinGame.setEntityId(1);
     joinGame.setIsHardcore(true);
-    joinGame.setGamemode(this.gameMode);
-    joinGame.setPreviousGamemode((short) -1);
     joinGame.setDimension(dimension.getModernID());
     joinGame.setDifficulty((short) 0);
     // TODO: different JoinGame packets for different login types,
     //  at the moment (26.2) it tells client to fetch chat signing keypair.
     joinGame.setOnlineMode(true);
     try {
+      SET_JOIN_GAMEMODE.invokeExact(joinGame, this.gameMode);
+      SET_JOIN_PREVIOUS_GAMEMODE.invokeExact(joinGame, (short) -1);
       PARTIAL_HASHED_SEED_FIELD.invokeExact(joinGame, ThreadLocalRandom.current().nextLong());
     } catch (Throwable e) {
       throw new ReflectionException(e);
@@ -1501,6 +1515,8 @@ public class LimboImpl implements Limbo {
 
   static {
     try {
+      SET_JOIN_GAMEMODE = findJoinGameModeSetter("setGamemode");
+      SET_JOIN_PREVIOUS_GAMEMODE = findJoinGameModeSetter("setPreviousGamemode");
       PARTIAL_HASHED_SEED_FIELD = MethodHandles.privateLookupIn(JoinGamePacket.class, MethodHandles.lookup())
           .findSetter(JoinGamePacket.class, "partialHashedSeed", long.class);
       CURRENT_DIMENSION_DATA_FIELD = MethodHandles.privateLookupIn(JoinGamePacket.class, MethodHandles.lookup())
@@ -1525,7 +1541,7 @@ public class LimboImpl implements Limbo {
       try (InputStream stream = LimboAPI.class.getResourceAsStream("/mapping/damage_type_1_20.nbt")) {
         DAMAGE_TYPE_120 = BinaryTagIO.unlimitedReader().read(Objects.requireNonNull(stream), BinaryTagIO.Compression.GZIP);
       }
-    } catch (NoSuchFieldException | IllegalAccessException e) {
+    } catch (ReflectiveOperationException e) {
       throw new ReflectionException(e);
     } catch (IOException e) {
       throw new IllegalStateException(e);

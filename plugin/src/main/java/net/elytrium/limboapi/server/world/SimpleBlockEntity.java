@@ -18,7 +18,6 @@
 package net.elytrium.limboapi.server.world;
 
 import com.google.gson.Gson;
-import com.google.gson.internal.LinkedTreeMap;
 import com.velocitypowered.api.network.ProtocolVersion;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
@@ -29,6 +28,7 @@ import java.util.Objects;
 import net.elytrium.limboapi.LimboAPI;
 import net.elytrium.limboapi.api.chunk.BlockEntityVersion;
 import net.elytrium.limboapi.api.chunk.VirtualBlockEntity;
+import net.elytrium.limboapi.util.JsonMappings;
 import net.kyori.adventure.nbt.CompoundBinaryTag;
 
 public class SimpleBlockEntity implements VirtualBlockEntity {
@@ -76,11 +76,11 @@ public class SimpleBlockEntity implements VirtualBlockEntity {
 
   @SuppressWarnings("unchecked")
   public static void init() {
-    LinkedTreeMap<String, LinkedTreeMap<String, String>> blockEntitiesMapping = GSON.fromJson(
+    Map<String, Map<String, String>> blockEntitiesMapping = JsonMappings.readMap(GSON,
         new InputStreamReader(
-            Objects.requireNonNull(LimboAPI.class.getResourceAsStream("/mapping/blockentities_mapping.json")), StandardCharsets.UTF_8
-        ),
-        LinkedTreeMap.class
+            Objects.requireNonNull(LimboAPI.class.getResourceAsStream("/mapping/blockentities_mapping.json")),
+            StandardCharsets.UTF_8
+        )
     );
 
     blockEntitiesMapping.forEach((modernId, protocols) -> {

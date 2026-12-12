@@ -18,7 +18,6 @@
 package net.elytrium.limboapi.server.world;
 
 import com.google.gson.Gson;
-import com.google.gson.internal.LinkedTreeMap;
 import com.velocitypowered.api.network.ProtocolVersion;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
@@ -30,6 +29,7 @@ import net.elytrium.limboapi.LimboAPI;
 import net.elytrium.limboapi.api.material.Item;
 import net.elytrium.limboapi.api.material.VirtualItem;
 import net.elytrium.limboapi.api.material.WorldVersion;
+import net.elytrium.limboapi.util.JsonMappings;
 
 public class SimpleItem implements VirtualItem {
 
@@ -76,32 +76,32 @@ public class SimpleItem implements VirtualItem {
 
   @SuppressWarnings("unchecked")
   public static void init() {
-    LinkedTreeMap<String, LinkedTreeMap<String, String>> itemsMapping = GSON.fromJson(
+    Map<String, Map<String, String>> itemsMapping = JsonMappings.readMap(GSON,
         new InputStreamReader(
-            Objects.requireNonNull(LimboAPI.class.getResourceAsStream("/mapping/items_mapping.json")), StandardCharsets.UTF_8
-        ),
-        LinkedTreeMap.class
+            Objects.requireNonNull(LimboAPI.class.getResourceAsStream("/mapping/items_mapping.json")),
+            StandardCharsets.UTF_8
+        )
     );
 
-    LinkedTreeMap<String, String> modernItems = GSON.fromJson(
+    Map<String, String> modernItems = JsonMappings.readMap(GSON,
         new InputStreamReader(
-            Objects.requireNonNull(LimboAPI.class.getResourceAsStream("/mapping/items.json")), StandardCharsets.UTF_8
-        ),
-        LinkedTreeMap.class
+            Objects.requireNonNull(LimboAPI.class.getResourceAsStream("/mapping/items.json")),
+            StandardCharsets.UTF_8
+        )
     );
 
-    LinkedTreeMap<String, String> legacyItems = GSON.fromJson(
+    Map<String, String> legacyItems = JsonMappings.readMap(GSON,
         new InputStreamReader(
-            Objects.requireNonNull(LimboAPI.class.getResourceAsStream("/mapping/legacyitems.json")), StandardCharsets.UTF_8
-        ),
-        LinkedTreeMap.class
+            Objects.requireNonNull(LimboAPI.class.getResourceAsStream("/mapping/legacyitems.json")),
+            StandardCharsets.UTF_8
+        )
     );
 
-    LinkedTreeMap<String, String> modernIdRemap = GSON.fromJson(
+    Map<String, String> modernIdRemap = JsonMappings.readMap(GSON,
         new InputStreamReader(
-            Objects.requireNonNull(LimboAPI.class.getResourceAsStream("/mapping/modern_item_id_remap.json")), StandardCharsets.UTF_8
-        ),
-        LinkedTreeMap.class
+            Objects.requireNonNull(LimboAPI.class.getResourceAsStream("/mapping/modern_item_id_remap.json")),
+            StandardCharsets.UTF_8
+        )
     );
 
     modernItems.forEach((modernId, modernProtocolId) -> {

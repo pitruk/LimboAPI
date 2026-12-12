@@ -71,8 +71,8 @@ public class LimboProtocol {
 
   public static final String READ_TIMEOUT = "limboapi-read-timeout";
 
-  public static final MethodHandle VERSIONS_GETTER;
-  public static final Field VERSIONS_FIELD;
+  private static final Field VERSIONS_FIELD;
+  private static final boolean ARRAY_VERSIONS;
   public static final MethodHandle PACKET_ID_TO_SUPPLIER_GETTER;
   public static final Field PACKET_ID_TO_SUPPLIER_FIELD;
   public static final MethodHandle PACKET_CLASS_TO_ID_GETTER;
@@ -92,10 +92,12 @@ public class LimboProtocol {
 
       LIMBO_STATE_REGISTRY = (StateRegistry) UNSAFE.allocateInstance(StateRegistry.class);
 
-      VERSIONS_GETTER = MethodHandles.privateLookupIn(StateRegistry.PacketRegistry.class, MethodHandles.lookup())
-          .findGetter(StateRegistry.PacketRegistry.class, "versions", Map.class);
       VERSIONS_FIELD = StateRegistry.PacketRegistry.class.getDeclaredField("versions");
       VERSIONS_FIELD.setAccessible(true);
+      ARRAY_VERSIONS = VERSIONS_FIELD.getType() == StateRegistry.PacketRegistry.ProtocolRegistry[].class;
+      if (!ARRAY_VERSIONS && VERSIONS_FIELD.getType() != Map.class) {
+        throw new IllegalStateException("Unsupported Velocity packet registry storage: " + VERSIONS_FIELD.getType());
+      }
 
       PACKET_ID_TO_SUPPLIER_GETTER = MethodHandles.privateLookupIn(StateRegistry.PacketRegistry.ProtocolRegistry.class, MethodHandles.lookup())
           .findGetter(StateRegistry.PacketRegistry.ProtocolRegistry.class, "packetIdToSupplier", IntObjectMap.class);
@@ -144,10 +146,16 @@ public class LimboProtocol {
     Field versionField = StateRegistry.PacketRegistry.ProtocolRegistry.class.getDeclaredField("version");
     versionField.setAccessible(true);
 
-    // Overlay packets from PLAY state registry.
-    // P.S. I hate it when someone uses var in code, but there I had no choice.
-    var playProtocolRegistryVersions =
-        (Map<ProtocolVersion, StateRegistry.PacketRegistry.ProtocolRegistry>) VERSIONS_GETTER.invokeExact(playRegistry);
+    Field parentField = null;
+    if (ARRAY_VERSIONS) {
+      Field registryOwner = StateRegistry.PacketRegistry.class.getDeclaredField("registry");
+      registryOwner.setAccessible(true);
+      registryOwner.set(registry, stateRegistry);
+      parentField = StateRegistry.PacketRegistry.ProtocolRegistry.class.getDeclaredField("this$0");
+      parentField.setAccessible(true);
+    }
+
+    Map<ProtocolVersion, StateRegistry.PacketRegistry.ProtocolRegistry> playProtocolRegistryVersions = getProtocolRegistries(playRegistry);
     Map<ProtocolVersion, StateRegistry.PacketRegistry.ProtocolRegistry> versions = new EnumMap<>(ProtocolVersion.class);
     for (ProtocolVersion version : ProtocolVersion.values()) {
       if (!version.isLegacy() && !version.isUnknown()) {
@@ -155,6 +163,9 @@ public class LimboProtocol {
         var protoRegistry = (StateRegistry.PacketRegistry.ProtocolRegistry) UNSAFE.allocateInstance(StateRegistry.PacketRegistry.ProtocolRegistry.class);
 
         versionField.set(protoRegistry, version);
+        if (parentField != null) {
+          parentField.set(protoRegistry, registry);
+        }
 
         var playPacketIDToSupplier = (IntObjectMap<Supplier<? extends MinecraftPacket>>) PACKET_ID_TO_SUPPLIER_GETTER.invokeExact(playProtoRegistry);
         PACKET_ID_TO_SUPPLIER_FIELD.set(protoRegistry, new OverlayIntObjectMap<>(playPacketIDToSupplier, new IntObjectHashMap<>(16, 0.5F)));
@@ -168,7 +179,14 @@ public class LimboProtocol {
       }
     }
 
-    VERSIONS_FIELD.set(registry, Collections.unmodifiableMap(versions));
+    if (ARRAY_VERSIONS) {
+      StateRegistry.PacketRegistry.ProtocolRegistry[] versionArray =
+          new StateRegistry.PacketRegistry.ProtocolRegistry[ProtocolVersion.values().length];
+      versions.forEach((version, protocolRegistry) -> versionArray[version.ordinal()] = protocolRegistry);
+      VERSIONS_FIELD.set(registry, versionArray);
+    } else {
+      VERSIONS_FIELD.set(registry, Collections.unmodifiableMap(versions));
+    }
 
     Field fallbackField = StateRegistry.PacketRegistry.class.getDeclaredField("fallback");
     fallbackField.setAccessible(true);
@@ -177,6 +195,22 @@ public class LimboProtocol {
     Field registryField = StateRegistry.class.getDeclaredField(registryName);
     registryField.setAccessible(true);
     registryField.set(stateRegistry, registry);
+  }
+
+  public static Map<ProtocolVersion, StateRegistry.PacketRegistry.ProtocolRegistry> getProtocolRegistries(
+      StateRegistry.PacketRegistry registry) throws IllegalAccessException {
+    Object storage = VERSIONS_FIELD.get(registry);
+    if (storage instanceof StateRegistry.PacketRegistry.ProtocolRegistry[] versionArray) {
+      Map<ProtocolVersion, StateRegistry.PacketRegistry.ProtocolRegistry> versions = new EnumMap<>(ProtocolVersion.class);
+      for (ProtocolVersion version : ProtocolVersion.values()) {
+        StateRegistry.PacketRegistry.ProtocolRegistry protocolRegistry = versionArray[version.ordinal()];
+        if (protocolRegistry != null) {
+          versions.put(version, protocolRegistry);
+        }
+      }
+      return versions;
+    }
+    return (Map<ProtocolVersion, StateRegistry.PacketRegistry.ProtocolRegistry>) storage;
   }
 
   public static void init() throws Throwable {
@@ -576,7 +610,7 @@ public class LimboProtocol {
   public static void register(StateRegistry.PacketRegistry registry,
                               Class<?> packetClass, Supplier<?> packetSupplier, StateRegistry.PacketMapping... mappings) {
     try {
-      var versions = (Map<ProtocolVersion, StateRegistry.PacketRegistry.ProtocolRegistry>) VERSIONS_GETTER.invokeExact(registry);
+      var versions = getProtocolRegistries(registry);
       List<OverlayMap<?, ?>> overlayMaps = versions.values().stream().flatMap(protocolRegistry -> {
         try {
           var idToSupplier = (IntObjectMap<Supplier<? extends MinecraftPacket>>) PACKET_ID_TO_SUPPLIER_GETTER.invokeExact(protocolRegistry);
